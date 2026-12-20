@@ -1,6 +1,6 @@
 # Python Packet Sniffer
 
-A simple network packet sniffer built with Python and [Scapy](https://scapy.net/).
+A simple network packet sniffer with **ARP spoofing detection**, built with Python and [Scapy](https://scapy.net/).
 It captures live traffic, breaks each packet down into its layers, and prints useful details such as source/destination addresses, protocol, ports, and payload preview.
 
 Built as a learning project to understand packet structure, how data flows through a network, and the basics of common protocols.
@@ -8,9 +8,10 @@ Built as a learning project to understand packet structure, how data flows throu
 ## Features
 
 - Live packet capture on a chosen network interface
-- Protocol detection: **ARP, TCP, UDP, DNS, ICMP** (IPv4 and IPv6)
+- Protocol detection: **ARP, TCP, UDP, DNS, ICMP, ICMPv6** (IPv4 and IPv6)
 - Shows source/destination IPs, ports, and TCP flags (SYN, ACK, FIN, ...)
-- Extracts DNS query names
+- Extracts DNS names from queries and responses
+- Warns about possible ARP spoofing
 - Printable payload preview (first 60 bytes)
 - BPF filters (e.g. `tcp port 80`)
 - Summary of captured packets per protocol
@@ -26,8 +27,8 @@ Built as a learning project to understand packet structure, how data flows throu
 ## Installation
 
 ```bash
-git clone <your-repo-url>
-cd packet_sniffer
+git clone https://github.com/<username>/packet-sniffer.git
+cd packet-sniffer
 pip install -r requirements.txt
 ```
 
@@ -50,6 +51,9 @@ python packet_sniffer.py -f "tcp port 80"
 
 # Only DNS traffic, and save to a pcap file
 python packet_sniffer.py -f "udp port 53" -o dns.pcap
+
+# Watch ARP only, with your router's real address
+python packet_sniffer.py -f "arp" --trust 192.168.1.1=aa:bb:cc:dd:ee:ff
 ```
 
 ### Options
@@ -60,6 +64,7 @@ python packet_sniffer.py -f "udp port 53" -o dns.pcap
 | `-c`, `--count` | Number of packets to capture (`0` = until Ctrl+C) |
 | `-f`, `--filter` | BPF filter expression |
 | `-o`, `--out` | Save captured packets to a `.pcap` file |
+| `--trust IP=MAC` | Known-good address, such as your router (repeatable) |
 
 To list interfaces on Windows:
 
@@ -69,28 +74,45 @@ python -c "from scapy.all import show_interfaces; show_interfaces()"
 
 ### Example output
 
-```
-Sniffing... press Ctrl+C to stop.
+Illustrative output for a spoofed router address:
 
-[14:02:11] DNS      192.168.1.5 -> 8.8.8.8  53000 -> 53 query=example.com.
-[14:02:11] TCP      192.168.1.5 -> 93.184.216.34  51234 -> 80 flags=S
-[14:02:11] TCP      93.184.216.34 -> 192.168.1.5  80 -> 51234 flags=SA
-[14:02:12] TCP      192.168.1.5 -> 93.184.216.34  51234 -> 80 flags=PA
-           payload: GET / HTTP/1.1..Host: example.com..User-Agent: ...
-
---- Summary ---
-Total packets: 20
-  TCP      14
-  DNS      4
-  ARP      2
 ```
+[14:02:11] ARP      192.168.1.1 -> 192.168.1.5  is-at sender-mac=aa:aa:aa:aa:aa:aa
+[14:02:15] ARP      192.168.1.1 -> 192.168.1.5  is-at sender-mac=bb:bb:bb:bb:bb:bb
+  [!] ARP SPOOFING WARNING: 192.168.1.1 was at aa:aa:aa:aa:aa:aa, now claimed by bb:bb:bb:bb:bb:bb
+```
+
+## ARP spoofing detection
+
+ARP has no authentication, so any device on the LAN can claim any IP address. An attacker can use this to sit between you and your router.
+
+The detector (`arp_detector.py`) warns when:
+
+1. An IP address that was already seen is claimed by a different MAC address.
+2. The Ethernet source MAC differs from the sender MAC inside the ARP message.
+
+**Limitations**
+
+- A warning is a sign to investigate, not proof. DHCP reassigning an IP, a replaced device or router failover can trigger it.
+- Without `--trust`, the first address seen is assumed to be correct, even if an attack is already running.
+- A BPF filter that excludes ARP (e.g. `tcp port 80`) disables detection.
+- It detects only; it does not block anything.
 
 ## How it works
 
 1. `sniff()` from Scapy captures packets and calls `process_packet()` for each one.
-2. `process_packet()` checks which layers exist in the packet (`ARP`, `IP`, `TCP`, `UDP`, `ICMP`, `DNS`).
+2. `process_packet()` checks which layers exist in the packet (`ARP`, `IP`, `IPv6`, `TCP`, `UDP`, `ICMP`, `DNS`).
 3. Relevant fields are extracted and printed; the payload (`Raw` layer) is converted to printable text.
-4. On exit, a summary is printed and the capture is optionally saved with `wrpcap()`.
+4. ARP packets are also passed to `ArpSpoofDetector`.
+5. With `-o`, each packet is written to the file as it arrives. A summary is printed on exit.
+
+## Running the tests
+
+The tests use hand-made packets, so they need no root access and no network:
+
+```bash
+python -m unittest -v
+```
 
 ## Troubleshooting
 
@@ -106,7 +128,7 @@ Total packets: 20
 - Raw-socket version using `socket` and `struct` to parse headers manually
 - HTTP request/response parsing
 - Colored output per protocol
-- Detect suspicious activity (port scans, ARP spoofing)
+- Detect other attacks (DNS spoofing, DHCP starvation)
 - Simple GUI or web dashboard
 
 ## Disclaimer
